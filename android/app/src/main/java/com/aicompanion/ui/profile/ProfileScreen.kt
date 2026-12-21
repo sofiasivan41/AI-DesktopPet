@@ -592,28 +592,6 @@ fun ProfileScreen(
                         )
                         Spacer(Modifier.height(12.dp))
 
-                        // 支持作者收款码
-                        Text("支持作者",
-                            color = StradustTheme.colors.textPrimary,
-                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
-                            modifier = Modifier.align(Alignment.CenterHorizontally))
-                        Spacer(Modifier.height(4.dp))
-                        Text("作者穷的只能送外卖了给点米资助一下吧",
-                            color = StradustTheme.colors.textSecondary, fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.align(Alignment.CenterHorizontally))
-                        Spacer(Modifier.height(8.dp))
-                        Image(
-                            painter = painterResource(id = R.drawable.donate_qr),
-                            contentDescription = "支持作者收款码",
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .size(180.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                            contentScale = ContentScale.Fit,
-                        )
-
-                        Spacer(Modifier.height(6.dp))
                         Text("© 2024-2025 Stradust Team",
                             color = StradustTheme.colors.textMuted, fontSize = 11.sp)
                     }
