@@ -1,3 +1,39 @@
+# AI-DesktopPet — 非官方 Android 桌宠实验项目
+
+> [!WARNING]
+> **开发中（WIP）｜尚未完成 API 联调，不建议作为稳定版本使用。**
+> 本仓库是 [Stradust / Stardust](https://github.com/SGJ-bb/Stardust) 的非官方 Fork，并非原作者发布的版本。当前公开状态源于 GitHub 对公开 Fork 的可见性限制，不代表项目已正式发布。
+
+## 当前开发进度（2026-12-21）
+
+本项目主要针对 Android 端进行轻量化和自定义 API 兼容性改造。实际开发位于 `dev/api-compatibility` 分支，main 尚未合并这些代码。
+
+- 已完成：移除本地首次启动激活短语要求，简化引导流程，默认关闭部分非必要功能。
+- 已完成：增加 API 地址处理及 HTTP 错误诊断，初步接入 Responses 和 Anthropic Messages 非流式文本请求。
+- 已验证：开发分支 GitHub Actions 构建成功，Debug APK 已安装并进行了连接测试。
+- 尚未完成：稳定的端到端 AI 对话、Responses 流式解析及全面兼容性验证。
+
+### 已知 API 问题
+
+| 服务 | 实测结果 | 当前状态 |
+| --- | --- | --- |
+| AgentRouter | HTTP 401 / unauthorized_client_error | 服务端拒绝客户端授权；不尝试绕过平台限制 |
+| OpenMinds | HTTP 400 / stream_required | 服务端要求流式请求；待实现 Responses SSE 解析 |
+| 智谱 AI | HTTP 401 / 令牌已过期或验证不正确 | 认证失败，尚未独立确认密钥与客户端认证逻辑 |
+
+上述结果仅代表当前测试环境，不意味着所有账号或模型均不可用。构建成功不代表 API 已可正常使用。
+
+### 后续计划
+
+- [ ] 完善 Responses 流式请求、SSE 事件解析及连接测试。
+- [ ] 排查智谱认证问题，验证实际对话及错误处理。
+- [ ] 验证悬浮窗、资源占用及其他功能兼容性。
+- [ ] 核实上游及第三方素材授权后，再考虑正式发布。
+
+请勿将 API Key 提交到仓库或公开日志中。以下为保留的上游项目说明，所列功能和版本不代表本 Fork 已完成验证。
+
+---
+
 # Stradust - 高度可自定义的 AI 伴侣框架
 
 > 一个把"自定义"做到极致的跨端 AI 伴侣应用 —— 角色、人格、外观、语音、模型、世界设定几乎全部可由用户自行定义。支持 **Android / PC (Tauri) / iOS (Tauri)** 三端。
