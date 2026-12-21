@@ -748,13 +748,8 @@ class MainActivity : ComponentActivity(), StradustDestinations.AppHost {
             }.start()
         }
 
-        // 激活检查：未激活则跳转激活页面
+        // Personal fork: open the main screen without a local activation phrase.
         val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
-        if (!prefs.getBoolean("is_activated", false)) {
-            startActivity(Intent(this, ActivationActivity::class.java))
-            finish()
-            return
-        }
 
         refreshActivePersonaId()
         ensureCalendarPermission()
