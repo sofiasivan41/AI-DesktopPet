@@ -30,12 +30,9 @@ class OnboardingCoordinator(
     fun loadWelcomeMessage() {
         val prefs = getAppPrefs()
         val sm = settingsManagerProvider() ?: return
-        if (!sm.onboardingCompleted) {
-            showOnboardingDialog()
-        } else if (SpotlightTutorial.shouldShow(context)) {
-            // 使用新的高亮聚焦式动画引导替代旧 AlertDialog 步进引导
-            showSpotlightTutorial()
-        } else if (prefs.getBoolean("first_launch", true)) {
+        if (!sm.onboardingCompleted) sm.onboardingCompleted = true
+        if (SpotlightTutorial.shouldShow(context)) SpotlightTutorial.markCompleted(context)
+        if (prefs.getBoolean("first_launch", true)) {
             prefs.edit().putBoolean("first_launch", false).apply()
             messageScope.launch {
                 val name = getPersonaInfo().first
