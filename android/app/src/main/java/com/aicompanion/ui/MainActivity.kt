@@ -990,7 +990,7 @@ class MainActivity : ComponentActivity(), StradustDestinations.AppHost {
                 scheduleDiaryTimer()
             }
             initStep("BatteryOptimization") { requestBatteryOptimization() }
-            initStep("EntranceAnim") { showThemeEntranceIfDue() }
+            // Lightweight startup: no automatic entrance animation.
 
             // P2完成后，更新ChatViewModel的延迟初始化引用
             chatViewModel.aiActionManager = aiActionManager
