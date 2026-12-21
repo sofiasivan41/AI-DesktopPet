@@ -133,12 +133,12 @@ class SettingsManager(context: Context) {
 
     /** Skill（技能库）开关：AI 创建/使用技能 */
     var skillEnabled: Boolean
-        get() = prefs.getBoolean("skill_enabled", true)
+        get() = prefs.getBoolean("skill_enabled", false)
         set(value) { prefs.edit().putBoolean("skill_enabled", value).apply() }
 
     /** 允许 AI 读写文件（工作区限应用自己的目录，越界会被拒绝） */
     var fileOpsEnabled: Boolean
-        get() = prefs.getBoolean("file_ops_enabled", true)
+        get() = prefs.getBoolean("file_ops_enabled", false)
         set(value) { prefs.edit().putBoolean("file_ops_enabled", value).apply() }
 
     /** 允许 AI 在设备上执行 shell 命令（默认关闭） */
@@ -236,7 +236,7 @@ class SettingsManager(context: Context) {
         }
 
     var isTTSEnabled: Boolean
-        get() = prefs.getBoolean("tts_enabled", true)
+        get() = prefs.getBoolean("tts_enabled", false)
         set(value) {
             prefs.edit().putBoolean("tts_enabled", value).apply()
         }
@@ -419,7 +419,7 @@ class SettingsManager(context: Context) {
         set(value) = prefs.edit().putBoolean("emotion_analysis_enabled", value).apply()
 
     var llmEmotionAnalysisEnabled: Boolean
-        get() = emotionAnalysisEnabled || prefs.getBoolean("llm_emotion_analysis_enabled", true)
+        get() = emotionAnalysisEnabled || prefs.getBoolean("llm_emotion_analysis_enabled", false)
         set(value) { prefs.edit().putBoolean("llm_emotion_analysis_enabled", value).apply() }
 
     var searchProvider: String
@@ -439,7 +439,7 @@ class SettingsManager(context: Context) {
         set(value) { prefs.edit().putString("search_engine_id", value).apply() }
 
     var searchEnabled: Boolean
-        get() = prefs.getBoolean("search_enabled", true)
+        get() = prefs.getBoolean("search_enabled", false)
         set(value) { prefs.edit().putBoolean("search_enabled", value).apply() }
 
     var live2dEnabled: Boolean
@@ -451,7 +451,7 @@ class SettingsManager(context: Context) {
 
     // 开机自启动（默认开启）
     var autoStart: Boolean
-        get() = prefs.getBoolean("auto_start", true)
+        get() = prefs.getBoolean("auto_start", false)
         set(value) { prefs.edit().putBoolean("auto_start", value).apply() }
 
     // 后台运行（默认开启）
@@ -483,11 +483,11 @@ class SettingsManager(context: Context) {
 
     var nagFrequency: NagFrequency
         get() {
-            val value = prefs.getString("nag_frequency", "medium") ?: "medium"
+            val value = prefs.getString("nag_frequency", "off") ?: "off"
             return try {
                 NagFrequency.valueOf(value.uppercase())
             } catch (e: Exception) {
-                NagFrequency.MEDIUM
+                NagFrequency.OFF
             }
         }
         set(value) {
