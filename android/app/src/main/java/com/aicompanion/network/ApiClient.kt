@@ -369,7 +369,7 @@ class ApiClient(
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     val errBody = response.body?.string()?.take(500) ?: ""
-                    AppLogger.e(TAG, "Chat failed: HTTP ${response.code} body=$errBody")
+                    AppLogger.e(TAG, "Chat failed: HTTP ${response.code} body=${safeProviderError(errBody)}")
 
                     if (response.code == 401) {
                         AppLogger.e(TAG, "聊天API认证失败(401), 请检查API Key是否正确")
@@ -464,7 +464,7 @@ class ApiClient(
                     }
 
                     val errMsg = when (response.code) {
-                        401 -> "API密钥无效，请检查设置中的API Key"
+                        401 -> "HTTP 401：服务端拒绝认证，可能是密钥或客户端权限问题"
                         402 -> "余额不足，请前往API厂商充值"
                         403 -> "无权限访问，请检查API密钥权限"
                         404 -> "接口地址不存在，请检查API地址是否正确"
@@ -473,7 +473,7 @@ class ApiClient(
                         in 500..599 -> "服务端错误(HTTP ${response.code})，请稍后重试"
                         else -> "连接失败(HTTP ${response.code})"
                     }
-                    return ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = errMsg)
+                    return ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "$errMsg\nHTTP ${response.code}\n${safeProviderError(errBody)}")
                 }
                 val bodyStr = response.body?.string() ?: "{}"
                 AppLogger.w(TAG, "sendChat: response ${bodyStr.length} chars")
@@ -525,7 +525,7 @@ class ApiClient(
                     val errBody = resp.body?.string()?.take(300) ?: ""
                     AppLogger.w(TAG, "[Stream] HTTP ${resp.code} body=$errBody")
                     return@use when (resp.code) {
-                        401 -> ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "API密钥无效，请检查设置中的API Key")
+                        401 -> ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "HTTP 401：服务端拒绝认证\n${safeProviderError(errBody)}")
                         402 -> ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "余额不足，请前往API厂商充值")
                         429 -> ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "请求过于频繁或已超出配额")
                         // 其余错误码交给非流式通道：那边有 400→裁历史→去工具 的完整降级链
@@ -893,6 +893,17 @@ class ApiClient(
         )
     }
 
+    // Keep provider diagnostics visible without exposing the configured credential.
+    private fun safeProviderError(body: String): String {
+        val redacted = apiKey?.takeIf { it.isNotBlank() }?.let {
+            body.replace(it, "[REDACTED]")
+        } ?: body
+        return redacted
+            .replace(Regex("(?i)Bearer\\s+[^\\s\",]+"), "Bearer [REDACTED]")
+            .replace(Regex("sk-[A-Za-z0-9_-]+"), "[REDACTED]")
+            .take(500)
+    }
+
     fun testConnection(listener: (success: Boolean, message: String) -> Unit) {
         Thread {
             try {
@@ -940,7 +951,7 @@ class ApiClient(
                 } else {
                     val code = response.code
                     val msg = when {
-                        code == 401 -> "API密钥无效，请检查"
+                        code == 401 -> "HTTP 401：服务端拒绝认证，可能是密钥或客户端权限问题"
                         code == 402 -> "余额不足，请前往API厂商充值"
                         code == 403 -> "无权限访问，请检查API密钥权限"
                         code == 404 -> "接口地址不存在，请确认API地址是否正确"
@@ -949,7 +960,7 @@ class ApiClient(
                         code >= 500 -> "服务端错误: HTTP $code"
                         else -> "连接失败: HTTP $code"
                     }
-                    listener(false, msg)
+                    listener(false, "$msg\nHTTP $code\n${safeProviderError(bodyStr)}")
                 }
                 }
             } catch (e: Exception) {
