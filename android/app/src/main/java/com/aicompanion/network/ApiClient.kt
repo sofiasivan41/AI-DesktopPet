@@ -102,6 +102,87 @@ class ApiClient(
         .writeTimeout(timeoutConfig.writeTimeoutMs, TimeUnit.MILLISECONDS)
         .build()
 
+    private fun chatEndpoint(): String {
+        val url = chatApiUrl.trim().trimEnd('/')
+        return when {
+            url.endsWith("/chat/completions") || url.endsWith("/responses") || url.endsWith("/messages") -> url
+            url.endsWith("/v1") || url.endsWith("/v4") -> "$url/chat/completions"
+            url.matches(Regex("https?://[^/]+")) -> "$url/v1/chat/completions"
+            else -> url
+        }
+    }
+
+    private fun alternateProtocol(): String = when {
+        chatEndpoint().endsWith("/responses") -> "responses"
+        chatEndpoint().endsWith("/messages") -> "anthropic"
+        else -> ""
+    }
+
+    // Text-only compatibility path. Do not silently discard images or tool results.
+    private fun alternateChat(messages: JSONArray, model: String, limit: Int): ChatResponse {
+        val protocol = alternateProtocol()
+        val input = JSONArray()
+        val system = mutableListOf<String>()
+        for (i in 0 until messages.length()) {
+            val m = messages.getJSONObject(i)
+            val role = m.optString("role")
+            val content = m.opt("content")
+            if (content !is String || role !in listOf("system", "user", "assistant") || m.has("tool_calls")) {
+                return ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "当前协议暂仅支持纯文本对话")
+            }
+            if (role == "system") system.add(content)
+            else input.put(JSONObject().put("role", role).put("content", content))
+        }
+        val payload = JSONObject().put("model", model)
+        val rb = Request.Builder().url(chatEndpoint()).header("Content-Type", "application/json")
+        val key = apiKey?.trim().orEmpty()
+        if (protocol == "responses") {
+            payload.put("input", input).put("max_output_tokens", limit.coerceAtLeast(16)).put("store", false)
+            if (system.isNotEmpty()) payload.put("instructions", system.joinToString("\n"))
+            if (key.isNotEmpty()) rb.header("Authorization", "Bearer $key")
+        } else {
+            payload.put("messages", input).put("max_tokens", limit.coerceAtLeast(1))
+            if (system.isNotEmpty()) payload.put("system", system.joinToString("\n"))
+            rb.header("anthropic-version", "2023-06-01")
+            if (key.isNotEmpty()) rb.header("x-api-key", key)
+        }
+        return try {
+            client.newCall(rb.post(payload.toString().toRequestBody(jsonMediaType)).build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "HTTP ${response.code} ($protocol)\n${safeProviderError(raw)}")
+                } else {
+                    val json = JSONObject(raw)
+                    val parts = mutableListOf<String>()
+                    if (protocol == "responses") {
+                        val output = json.optJSONArray("output") ?: JSONArray()
+                        for (i in 0 until output.length()) {
+                            val blocks = output.optJSONObject(i)?.optJSONArray("content") ?: continue
+                            for (j in 0 until blocks.length()) {
+                                val b = blocks.optJSONObject(j) ?: continue
+                                if (b.optString("type") == "output_text") parts.add(b.optString("text"))
+                            }
+                        }
+                    } else {
+                        val blocks = json.optJSONArray("content") ?: JSONArray()
+                        for (i in 0 until blocks.length()) {
+                            val b = blocks.optJSONObject(i) ?: continue
+                            if (b.optString("type") == "text") parts.add(b.optString("text"))
+                        }
+                    }
+                    val text = parts.joinToString("\n")
+                    if (text.isBlank()) ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "HTTP ${response.code}：未收到文本回复 ($protocol)")
+                    else {
+                        val (clean, emotion, action) = extractEmotionAction(text)
+                        ChatResponse(clean, emotion, action)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "连接失败 ($protocol)：${safeProviderError(e.message.orEmpty())}")
+        }
+    }
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /** 粗略估算 token 数（中文约2字符/token，英文约4字符/tool） */
@@ -319,6 +400,11 @@ class ApiClient(
         val effectivePresPenalty = overridePresencePenalty ?: presencePenalty
         val effectiveMaxTokens = overrideMaxTokens ?: maxTokens
 
+        if (alternateProtocol().isNotEmpty()) {
+            if (imageUrls.isNotEmpty() || extraMessages.isNotEmpty()) return ChatResponse("", Emotion.SAD, Action.IDLE, errorMessage = "当前协议暂仅支持纯文本对话")
+            return alternateChat(messagesArray, useModel, effectiveMaxTokens)
+        }
+
         val profile = com.aicompanion.settings.ProviderProfile.getProfile(providerId)
 
         AppLogger.w(TAG, "[MemoryDiag] 请求组装完成: messages共${messagesArray.length()}条 (system+历史${trimmedHistory.size}+当前1+额外${extraMessages.size})")
@@ -357,12 +443,12 @@ class ApiClient(
             }
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
 
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
 
             AppLogger.w(TAG, "sendChat: POST ${sanitizeUrl(chatApiUrl)} model=$useModel tools=${tools.size}")
@@ -428,10 +514,10 @@ class ApiClient(
                         }
 
                         val retryReq1 = Request.Builder()
-                            .url(chatApiUrl)
+                            .url(chatEndpoint())
                             .post(retryBody1.toString().toRequestBody(jsonMediaType))
                             .header("Content-Type", "application/json")
-                        if (!apiKey.isNullOrEmpty()) { retryReq1.header("Authorization", "Bearer $apiKey") }
+                        if (!apiKey.isNullOrEmpty()) { retryReq1.header("Authorization", "Bearer ${apiKey?.trim()}") }
                         return client.newCall(retryReq1.build()).execute().use { r1 ->
                             val s1 = r1.body?.string() ?: "{}"
                             AppLogger.w(TAG, "Retry (trim+keep tools): HTTP ${r1.code}")
@@ -442,10 +528,10 @@ class ApiClient(
                                 AppLogger.w(TAG, "Still 400 after trim, model may not support tools. Final retry without tools")
                                 retryBody1.remove("tools")
                                 val retryReq2 = Request.Builder()
-                                    .url(chatApiUrl)
+                                    .url(chatEndpoint())
                                     .post(retryBody1.toString().toRequestBody(jsonMediaType))
                                     .header("Content-Type", "application/json")
-                                if (!apiKey.isNullOrEmpty()) { retryReq2.header("Authorization", "Bearer $apiKey") }
+                                if (!apiKey.isNullOrEmpty()) { retryReq2.header("Authorization", "Bearer ${apiKey?.trim()}") }
                                 return client.newCall(retryReq2.build()).execute().use { r2 ->
                                     val s2 = r2.body?.string() ?: "{}"
                                     AppLogger.w(TAG, "Final retry (no tools): HTTP ${r2.code}")
@@ -510,13 +596,13 @@ class ApiClient(
         return try {
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val rb = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 .header("Cache-Control", "no-cache")
             if (!apiKey.isNullOrEmpty()) {
-                rb.header("Authorization", "Bearer $apiKey")
+                rb.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
 
             AppLogger.w(TAG, "sendChat[Stream]: POST ${sanitizeUrl(chatApiUrl)} model=$useModel")
@@ -922,6 +1008,11 @@ class ApiClient(
                     put("content", "测试连接")
                 })
 
+                if (alternateProtocol().isNotEmpty()) {
+                    val result = alternateChat(testMessages, modelName ?: "gpt-4o-mini", 128)
+                    listener(result.errorMessage.isNullOrBlank() && result.text.isNotBlank(), result.errorMessage ?: "连接成功：${result.text.take(80)}")
+                    return@Thread
+                }
                 val requestBody = JSONObject().apply {
                     put("model", modelName ?: "gpt-4o-mini")
                     put("messages", testMessages)
@@ -930,12 +1021,12 @@ class ApiClient(
 
                 val body = requestBody.toString().toRequestBody(jsonMediaType)
                 val requestBuilder = Request.Builder()
-                    .url(chatApiUrl)
+                    .url(chatEndpoint())
                     .post(body)
                     .header("Content-Type", "application/json")
 
                 if (!apiKey.isNullOrEmpty()) {
-                    requestBuilder.header("Authorization", "Bearer $apiKey")
+                    requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
                 }
 
                 client.newCall(requestBuilder.build()).execute().use { response ->
@@ -1011,11 +1102,11 @@ class ApiClient(
             if (chatApiUrl.isBlank()) return null
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             //AppLogger.d(TAG, "sendProactiveChat: POST ${sanitizeUrl(chatApiUrl)} model=$useModel")
             client.newCall(requestBuilder.build()).execute().use { response ->
@@ -1075,11 +1166,11 @@ class ApiClient(
         return try {
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = okhttp3.Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) return@use emptyList()
@@ -1177,11 +1268,11 @@ class ApiClient(
             if (chatApiUrl.isBlank()) return null
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 val responseBody = response.body?.string() ?: return null
@@ -1239,11 +1330,11 @@ class ApiClient(
             if (chatApiUrl.isBlank()) return null
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 val responseBody = response.body?.string() ?: return null
@@ -1313,11 +1404,11 @@ class ApiClient(
             if (chatApiUrl.isBlank()) return null
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) return@use null
@@ -1393,11 +1484,11 @@ class ApiClient(
             if (chatApiUrl.isBlank()) return null
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) return@use null
@@ -1517,11 +1608,11 @@ $knowledgeSection
         return try {
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -1575,10 +1666,10 @@ $knowledgeSection
         return try {
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
-            if (!apiKey.isNullOrEmpty()) requestBuilder.header("Authorization", "Bearer $apiKey")
+            if (!apiKey.isNullOrEmpty()) requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     AppLogger.e(TAG, "postChatCompletion HTTP ${response.code}")
@@ -1863,11 +1954,11 @@ $packageSection$refineSection
         return try {
             val body = requestBody.toString().toRequestBody(jsonMediaType)
             val requestBuilder = Request.Builder()
-                .url(chatApiUrl)
+                .url(chatEndpoint())
                 .post(body)
                 .header("Content-Type", "application/json")
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -1914,11 +2005,11 @@ $packageSection$refineSection
                 put("top_p", 0.9)
             }
             val body = requestBody.toString().toRequestBody(jsonMediaType)
-            val requestBuilder = Request.Builder().url(chatApiUrl)
+            val requestBuilder = Request.Builder().url(chatEndpoint())
                 .header("Content-Type", "application/json")
                 .post(body)
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             val request = requestBuilder.build()
 
@@ -1953,7 +2044,7 @@ $packageSection$refineSection
                 .header("Content-Type", "application/json")
                 .post(body)
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             val request = requestBuilder.build()
 
@@ -1997,7 +2088,7 @@ $packageSection$refineSection
                 .header("Content-Type", "application/json")
             
             if (!apiKey.isNullOrEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
+                requestBuilder.header("Authorization", "Bearer ${apiKey?.trim()}")
             }
             
             client.newCall(requestBuilder.build()).execute().use { response ->
